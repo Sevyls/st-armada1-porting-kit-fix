@@ -125,8 +125,12 @@ Start **Star Trek Armada** from Porting Kit or your Applications folder.
   now react to your clicks.
 
 To change the resolution, use the game's **Options** menu
-(**Graphics Settings → Display Mode**). The list shows the 4:3 resolutions
-your Mac offers, in 32 bit; pick the highest one that looks good to you.
+(**Graphics Settings → Display Mode**). The list shows the 4:3, 5:4, 16:9
+and 16:10 resolutions your Mac offers, in 32 bit; pick one that matches your
+display's shape (e.g. 1920×1080 on a 16:9 display).
+
+In missions the mouse wheel zooms the camera. Mouse speed and wheel zoom can
+be adjusted in `armfix.txt` (see the README, *Tuning*).
 
 ---
 

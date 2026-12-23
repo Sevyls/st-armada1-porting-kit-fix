@@ -22,6 +22,7 @@ Quit the game (and all Wine processes of the wrapper) before running it.
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import struct
 import sys
@@ -36,12 +37,20 @@ GAME_SUBDIR = os.path.join("drive_c", "GOG Games", "Star Trek Armada")
 # Armada.exe  (GOG "1.2 RDNA fix", md5 below)
 # --------------------------------------------------------------------------
 EXE_MD5_ORIG = "75e9b46b9765b17b11ae810b781d365a"
-EXE_MD5_PATCHED = "eeb8ab4058ff3e76c1d872e9c6792376"
-# earlier versions of this fix; updated in place
-EXE_MD5_PREVIOUS = ["b2c8914261185b0c998a83781d0bfbe4"]
+EXE_MD5_PATCHED = "4a76589ed324f26e36f3c067f013d5a0"
+# earlier versions and test builds of this fix; updated in place
+EXE_MD5_PREVIOUS = ["b2c8914261185b0c998a83781d0bfbe4",
+                    "eeb8ab4058ff3e76c1d872e9c6792376",
+                    "f3415ee5641f0f30fdb2cc6e8f00b33a",
+                    "517a5be3044184af8c40a8e0b2e85daa",
+                    "9d63a1a7784e6d3c4df8c15f94558103",
+                    "1884eea7d8cfd001bda1a71c9c6649f1",
+                    "38a7eea3e3bedc51863fbe9b39f12ffa",
+                    "8e9f535c6ddd9b57bb404f1e57cb159b"]
 
 # (file offset, patched bytes hex). The original file is identified by its
-# MD5 above, so no original game bytes need to be stored here.
+# MD5 above, so no original game bytes need to be stored here (except the six
+# bytes of EXE_CURSOR_THREAD_RESTORE, which undo a change of an earlier fix).
 
 # 1) Display-mode lookup (VA 0x586fc0): if the requested WxHxBPP is not in the
 #    adapter's mode list, return the first available mode instead of NULL.
@@ -99,18 +108,47 @@ EXE_DIALOG_TOPMOST = [
 # 4) Display Mode list in Options -> Graphics Settings (filled at VA
 #    0x543165): with 2) a Mac offers dozens of modes, the game's drop-down
 #    list runs off the screen and can't scroll. Only list 32-bit modes with
-#    the classic 4:3 or 5:4 shape. The game's internal mode list stays
-#    complete (startup fallback unaffected); the menu matches entries by text.
-#    New check at VA 0x58ab97 (unused bytes left by patch 2), then the
-#    original bpp check at 0x586d30; the call at 0x543175 is redirected to it.
+#    a 4:3, 5:4, 16:9 or 16:10 shape (a widescreen-only display such as a
+#    Studio Display offers no 4:3 mode at all; with 4:3/5:4 only the list
+#    was empty, and OK then saved 640x480x8). The game's internal mode list
+#    stays complete (startup fallback unaffected); the menu matches entries
+#    by text. The call at 0x543175 goes to VA 0x58ab97 (unused bytes left by
+#    patch 2), which jumps to the check in the zero padding after .text
+#    (VA 0x5c9140; .text VirtualSize raised from 0x1c813d to 0x1c8200 so the
+#    loader maps it), then the original bpp check at 0x586d30.
 EXE_MODE_MENU_FILTER = [
-    (0x18ab97, "8b4424048078082075198b108b40048d0c80c1e20239ca740f8d1452c1e004"
-               "39c2740532c0c2040089d9e96ac1ffff"),
+    (0x18ab97, "e9a4e5030090909090909090909090909090909090909090909090909090"
+               "9090909090909090909090909090909090"),
     (0x143176, "1d7a0400"),
+    (0x1c9140, "8b4c240480790820752c6b01036b51040439d074266b01046b51040539d074"
+               "1b6b01096b51041039d074106b010a6b51041039d0740530c0c2040089d9e9"
+               "aedbfbff"),
+    (0x000210, "00821c00"),   # .text VirtualSize
+]
+
+# 5) 8-bit fallback (VA 0x58b11f, in the device setup): the game skips a
+#    display driver whose DDCAPS lack the 3D flag and then falls back to an
+#    8-bit palettised (P8) mode. GOG's wrapper does not report that flag under
+#    Wine, so the game ran in 8-bit: a band of garbled colours at the cursor's
+#    height, banding, wrong colours. NOP the "je" so 16- and 32-bit modes are
+#    used.
+EXE_P8_FALLBACK = [
+    (0x18b11f, "9090"),
+]
+
+# Earlier versions of this fix disabled the on-screen cursor thread (VA
+# 0x475dbb "eb05", VA 0x583165 "31dbeb57") because of the band at the cursor;
+# the band was really the 8-bit fallback above, and the current fix is tested
+# with the thread on. Put the original instructions back when updating such a
+# file.
+EXE_CURSOR_THREAD_RESTORE = [
+    (0x075dbb, "8b06"),
+    (0x183165, "8b0f6a00"),
 ]
 
 EXE_PATCHES = (EXE_MODE_FALLBACK + EXE_MODE_WHITELIST + EXE_DIALOG_TOPMOST
-               + EXE_MODE_MENU_FILTER)
+               + EXE_MODE_MENU_FILTER + EXE_P8_FALLBACK
+               + EXE_CURSOR_THREAD_RESTORE)
 
 # --------------------------------------------------------------------------
 # ddraw.dll  (GOG.com DirectX 1-7 wrapper shipped with Armada, md5 below)
@@ -381,6 +419,74 @@ def install_armfix(game):
     print("  armfix: installed (original STRLKUP.DLL kept as strlkup0.dll)")
 
 
+# --------------------------------------------------------------------------
+# Game settings files (plain text, backed up as .orig before the first change)
+# --------------------------------------------------------------------------
+# ARMADA.PRF line 5 is the display mode: "... W H BPP 1 1". GOG ships
+# "640 480 8"; 8-bit mode bands and garbles under Wine, and a widescreen-only
+# Mac display has no 640x480. Only an 8-bit setting is changed.
+PRF_MODE = ("1920", "1080", "32")
+
+# RTS_CFG.h camera height limits: the original maximum (700) zooms out too
+# little on a widescreen display; below a height of about 150 the camera
+# can dip under the playfield and the 2D interface stops responding.
+RTS_CFG_VALUES = [("OVERVIEW_MAX_HEIGHT", "700.0", "850.0"),
+                  ("OVERVIEW_MIN_HEIGHT", "10.0", "150.0")]
+
+
+def backup_once(path):
+    if not os.path.exists(path + ".orig"):
+        shutil.copy2(path, path + ".orig")
+
+
+def fix_prf(game):
+    prf = find_file(game, "armada.prf")
+    if not prf:
+        print("  ARMADA.PRF: not found (created by the game; run the tool again "
+              "after the first start)")
+        return
+    with open(prf, "r", encoding="latin-1", newline="") as f:
+        text = f.read()
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(nl)
+    f5 = lines[4].split() if len(lines) > 4 else []
+    if len(f5) != 11:
+        print("  ARMADA.PRF: unexpected format, left unchanged")
+        return
+    if f5[8] != "8":
+        print(f"  ARMADA.PRF: display mode {f5[6]}x{f5[7]}x{f5[8]} kept")
+        return
+    backup_once(prf)
+    f5[6:9] = PRF_MODE
+    lines[4] = " ".join(f5)
+    with open(prf, "w", encoding="latin-1", newline="") as f:
+        f.write(nl.join(lines))
+    print("  ARMADA.PRF: display mode set to " + "x".join(PRF_MODE)
+          + " (change it in Options -> Graphics Settings)")
+
+
+def fix_rts_cfg(game):
+    cfg = find_file(game, "rts_cfg.h")
+    if not cfg:
+        print("  RTS_CFG.h: not found, zoom limits unchanged")
+        return
+    with open(cfg, "r", encoding="latin-1", newline="") as f:
+        text = f.read()
+    changed = []
+    for name, old, new in RTS_CFG_VALUES:
+        m = re.search(r"(float\s+" + name + r"\s*=\s*)([0-9.]+)", text)
+        if m and m.group(2) == old:
+            text = text[:m.start(2)] + new + text[m.end(2):]
+            changed.append(f"{name} {old} -> {new}")
+    if not changed:
+        print("  RTS_CFG.h: zoom limits already set (or edited by hand), unchanged")
+        return
+    backup_once(cfg)
+    with open(cfg, "w", encoding="latin-1", newline="") as f:
+        f.write(text)
+    print("  RTS_CFG.h: " + ", ".join(changed))
+
+
 def find_file(folder, lower_name):
     for n in os.listdir(folder):
         if n.lower() == lower_name:
@@ -426,7 +532,7 @@ def set_reg_values(user_reg):
 
 
 def restore(game, prefix):
-    for name in ("Armada.exe", "ddraw.dll"):
+    for name in ("Armada.exe", "ddraw.dll", "ARMADA.PRF", "RTS_CFG.h"):
         p = find_file(game, name.lower())
         if p and os.path.exists(p + ".orig"):
             shutil.copy2(p + ".orig", p)
@@ -480,6 +586,8 @@ def main():
     apply_patches(find_file(game, "ddraw.dll"), DDRAW_PATCHES,
                   DDRAW_MD5_ORIG, DDRAW_MD5_PATCHED, "ddraw.dll")
     install_armfix(game)
+    fix_prf(game)
+    fix_rts_cfg(game)
     set_reg_values(os.path.join(prefix, "user.reg"))
     print("Done. Start the game through Porting Kit.")
 

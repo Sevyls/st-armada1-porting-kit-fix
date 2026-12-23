@@ -234,32 +234,160 @@ calls the bpp check `0x586d30` and adds `"%dx%dx%d"` with `CB_ADDSTRING`. The
 current mode is selected, and the chosen entry applied, by comparing the
 **text**, not the list index.
 
-**Fix (Armada.exe):** the call at `0x543175` goes to a new check at
-`0x58ab97` (unused bytes left over from the section 1 patch). It lets only
-32-bit modes with a 4:3 or 5:4 shape through (`3·w = 4·h` or `4·w = 5·h`, the
-shapes of the original five modes) and then continues with the original
-check. The game's internal mode list is unchanged, so the startup fallback
-from section 1 still works.
+**Fix (Armada.exe):** the call at `0x543175` goes to `0x58ab97` (unused
+bytes left over from the section 1 patch), which jumps to a new check in the
+zero padding after `.text` (VA `0x5c9140`; the section's VirtualSize is
+raised from `0x1c813d` to `0x1c8200` so the loader maps it). It lets only
+32-bit modes with a 4:3, 5:4, 16:9 or 16:10 shape through and then continues
+with the original check. The game's internal mode list is unchanged, so the
+startup fallback from section 1 still works.
+
+The first version accepted only 4:3 and 5:4 (the shapes of the original five
+modes). On a widescreen-only display such as an Apple Studio Display
+(2560×1440, Wine lists only 16:9 modes) the list was then empty, and
+pressing OK saved `640 480 8`, i.e. 8-bit colour (section 6).
 
 ```
-mov  eax, [esp+4]          ; mode {w, h, bpp}
-cmp  byte [eax+8], 32
-jne  reject
-mov  edx, [eax]            ; w
-mov  eax, [eax+4]          ; h
-lea  ecx, [eax+eax*4]      ; 5h
-shl  edx, 2                ; 4w
-cmp  edx, ecx              ; 5:4 ?
-je   ok
-lea  edx, [edx+edx*2]      ; 12w
-shl  eax, 4                ; 16h
-cmp  edx, eax              ; 4:3 ?
-je   ok
+mov   ecx, [esp+4]         ; mode {w, h, bpp}
+cmp   byte [ecx+8], 32
+jne   reject
+imul  eax, [ecx], 3
+imul  edx, [ecx+4], 4
+cmp   eax, edx             ; 3w = 4h  (4:3)
+je    ok
+imul  eax, [ecx], 4
+imul  edx, [ecx+4], 5
+cmp   eax, edx             ; 4w = 5h  (5:4)
+je    ok
+imul  eax, [ecx], 9
+imul  edx, [ecx+4], 16
+cmp   eax, edx             ; 9w = 16h (16:9)
+je    ok
+imul  eax, [ecx], 10
+imul  edx, [ecx+4], 16
+cmp   eax, edx             ; 10w = 16h (16:10)
+je    ok
 reject: xor al, al
         ret 4
 ok:     mov ecx, ebx       ; this
         jmp 0x586d30       ; original bpp check
 ```
+
+---
+
+## 6. 8-bit colour: banding and a garbled band at the cursor
+
+Symptom: banding and wrong colours everywhere, and a full-width band of
+garbled pixels at the height of the mouse pointer.
+
+The game was running in an 8-bit palettised (P8) mode. When it sets up the
+display driver it checks the driver's DirectDraw caps for the 3D flag
+(`DDCAPS_3D`); GOG's wrapper doesn't report it under Wine, so the game took
+the branch for drivers without 3D support and only offered 8-bit modes. Its
+cursor thread, which draws the pointer straight onto the primary surface
+about every 16 ms, then produced the garbled band.
+
+**Fix (Armada.exe):** NOP the `je` at VA `0x58b11f` (`74 07` → `90 90`). The
+game then lists 16- and 32-bit modes. Because GOG's default `ARMADA.PRF`
+asks for `640 480 8`, the patch tool sets an 8-bit display line to
+`1920 1080 32` (any other setting is kept); a mode the display doesn't offer
+falls back to the first available one (section 1).
+
+An unreleased test build switched the cursor thread's on-screen drawing off
+(`0x475dbb`, `0x583165`) to get rid of the band; that only treated the
+symptom, and the game runs with the thread on.
+
+---
+
+## 7. In-mission mouse
+
+In a mission the game polls the mouse about 54 times a second on its own
+thread (`0x477430`): `GetCursorPos`, movement = distance from the window
+centre, `SetCursorPos` back to the centre. A poll whose point is outside the
+window is ignored completely.
+
+Under Wine on macOS the real pointer position changes only every 100–200 ms
+(Wine returns a cached position until the window thread processes queued
+macOS events, and the game's window thread is its render thread). Most
+polls therefore saw no movement and the next a big jump, often outside the
+window: slow, jerky scrolling and lost movement.
+
+**Fix (armfix):** it hooks `GetCursorPos`/`SetCursorPos` in the game's import
+table (after GOG's ddraw.dll has replaced them with its own, armfix chains
+to the wrapper):
+
+- `GetCursorPos` returns the centre plus the movement the game hasn't used
+  yet, scaled by window width / 640 and `mouse=` (percent, `armfix.txt`),
+  clamped to 60 % of the half window, so no movement is lost.
+- `SetCursorPos` only really moves the pointer when it has drifted more than
+  3/8 of the window height from the centre.
+- On the window thread armfix calls `GetQueueStatus` regularly so Wine
+  processes queued macOS pointer events sooner.
+
+**macOS pointer reappearing.** After a stall of the window thread macOS
+sometimes showed its own pointer over the game and it stayed. Wine's Mac
+driver tracks whether it has hidden the pointer; a plain `SetCursor` /
+`ShowCursor` from the game doesn't reach the driver while the show count is
+negative (wineserver merges the queued cursor changes). armfix therefore, when
+the game is in front and the cursor is hidden, briefly sets a transparent
+cursor and raises the show count, and on the next frame restores both – so
+the driver unhides and hides again and macOS hides its pointer. It does this
+after a gap of more than 400 ms on the window thread and every 2 s.
+
+---
+
+## 8. Mouse wheel zoom and camera limits
+
+The game has no wheel input; the camera zooms while keypad + or − is held
+(`zoom_factor_plus/minus` in `Input.map`; key repeat is ignored, a key is
+"held" between `WM_KEYDOWN` and `WM_KEYUP`). armfix turns each
+`WM_MOUSEWHEEL` notch into holding the matching key for `wheel=` ms
+(default 150; 0 off, negative reverses).
+
+The zoom range comes from `RTS_CFG.h` (game folder): `OVERVIEW_MAX_HEIGHT`
+(read into `0x608454`) and `OVERVIEW_MIN_HEIGHT` (`0x608458`); the clamp is
+in `0x479480`. The original maximum of 700 zooms out little on a widescreen
+display (1100 was too far: small objects disappear); with the minimum of 10
+the camera can dip under the playfield, after which a drag-select box got
+stuck and the 2D interface stopped responding. The patch tool sets 850 and
+150.
+
+---
+
+## 9. Unit portrait shows only a dot
+
+The selected unit's portrait (`WireframeIcon`, draw `0x48fb50`) is five
+40×40 sprites `<race><unit>w1`…`w5` (`Sprites/gui_global.spr`, section
+“Ship Wireframes”, e.g. `Textures/RGB/FWconst.tga`), one per subsystem,
+drawn on top of each other in the same rectangle and tinted by subsystem
+health. Each cell is mostly dark blue background with alpha 0. Only the last
+part (w5, a few pixels) was visible: every part's background covered the
+parts before it.
+
+How the game makes that background transparent: these sprites use the
+`interface` material, whose flag (material `+0x18` bit 0) means “create the
+texture in the screen's pixel format” (device `+0x9c`, written at `0x5817a1`
+and `0x584ad0`; 16-bit 565 here, no alpha). The loader (`0x59f379`) turns the
+TGA alpha into a DirectDraw colour key; `SetTexture` (`0x582370`) switches
+`COLORKEYENABLE` on, and the material's blend setter (`0x582480`) enables
+the alpha test (`ALPHAREF 0x80`, `GREATEREQUAL`) with ONE/ZERO blending.
+
+Through GOG's ddraw → Direct3D 9 wrapper and Wine's wined3d neither the
+colour key nor the alpha test has any effect. Measured in the game: with
+32-bit textures the render state during the portrait draw was alpha test on,
+ref 0x80, func GE, and the locked texture had the correct alpha (0 for the
+background, 255 for the lines) – yet the background was still drawn.
+
+**Fix (armfix):**
+
+1. Store A8R8G8B8 instead of the screen format at `0x5817a1`/`0x584ad0`, so
+   these textures keep the TGA alpha.
+2. Hook the blend setter `0x582480(src, dst, alphatest)`: when the alpha test
+   is on with ONE/ZERO, use SRCALPHA/INVSRCALPHA. Alpha blending does work
+   through the wrapper, and the art's alpha is either 0 or 255, so the result
+   is the intended cut-out.
+
+Neither change helps on its own.
 
 ---
 
@@ -289,3 +417,9 @@ ok:     mov ecx, ebx       ; this
 - 32-bit Wine prefixes and Windows versions other than XP 64-bit are untested.
 - armfix finds new menus by polling every 250 ms, so a new sub-menu could take
   up to 250 ms to become clickable; in practice this was not noticeable.
+- With Sikarugir's wined3d the game sometimes stalls for seconds in large
+  battles; a wined3d built from Wine 11.23 didn't (see CONFIGURATION.md,
+  *Developer's test machine*). Not shipped.
+- Under the Vulkan renderer with Sikarugir's wined3d the COMM/MENU buttons
+  sometimes disappeared (not seen with the 11.23 build); a few black
+  rectangles show in the viewscreen panel.

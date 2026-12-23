@@ -49,6 +49,10 @@ the Mac in general – will stop working on macOS 28.
 | Cmd+Tab during loading crashes the game; in the menus it leaves an unrestorable 1×1 window | The game, the GOG wrapper and Wine react to losing focus by minimizing and releasing graphics resources |
 | Buttons of the menu behind sometimes drawn over a sub-menu (e.g. *Options → Game Settings*) | The GOG wrapper composites all menu drawing into one picture, regardless of which window is in front |
 | *Display Mode* list runs off the screen; higher resolutions and 32-bit modes unreachable | With the startup fix, a Mac offers dozens of modes; the game's drop-down can't scroll |
+| Banding, wrong colours, a band of garbled pixels at the cursor's height | The game skipped GOG's wrapper as a 3D driver and fell back to 8-bit colour |
+| Unit portrait (selected ship/station wireframe) is only a dot on a dark blue box | The interface art's transparency (colour key / alpha test) is lost between GOG's wrapper and Wine |
+| In missions the mouse is slow, jerky or loses movement; the macOS pointer sometimes shows over the game | The game re-centres the pointer every poll; Wine on macOS updates the pointer position only every 100–200 ms |
+| No mouse wheel zoom | The game has no wheel input (zoom is keypad +/−) |
 | Menu animations hidden behind the background (with Wine's builtin ddraw) | Not used anymore – the GOG wrapper renders the menu correctly |
 
 Details: [docs/INVESTIGATION.md](docs/INVESTIGATION.md) · tested settings: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
@@ -59,8 +63,9 @@ Details: [docs/INVESTIGATION.md](docs/INVESTIGATION.md) · tested settings: [doc
    `Armada.exe.orig`):
    - accept every display mode from 640×480 up to 2048 px width,
    - fall back to the first available mode instead of crashing,
-   - list only 32-bit 4:3 and 5:4 modes in *Options → Graphics Settings*
-     (otherwise the drop-down runs off the screen and can't scroll);
+   - list only 32-bit 4:3, 5:4, 16:9 and 16:10 modes in *Options → Graphics
+     Settings* (otherwise the drop-down runs off the screen and can't scroll),
+   - don't fall back to 8-bit colour (banding, garbled colours);
    - plus `WS_EX_TOPMOST` on the 32 full-screen shell dialog templates.
 2. **One patch to GOG's DirectX wrapper `ddraw.dll`**: the wrapper moves the
    real dialog controls 21000 px off-screen and widens the dialog by that
@@ -73,7 +78,13 @@ Details: [docs/INVESTIGATION.md](docs/INVESTIGATION.md) · tested settings: [doc
    unrestorable 1×1 window), and its windows turn fully transparent while
    another app is in front. Finally it stops buttons of a covered menu from
    showing up on top of a sub-menu (e.g. *Options → Game Settings*).
-4. **Four Wine registry values** (HKCU):
+   In missions it smooths and scales the mouse, turns the mouse wheel into
+   camera zoom, hides the macOS pointer again when it reappears, and makes
+   the interface art's transparency work (unit portrait).
+4. **Two game settings files** (originals kept as `.orig`): `ARMADA.PRF`
+   (only if it selects an 8-bit mode: set to 1920×1080×32) and `RTS_CFG.h`
+   (camera zoom limits 700 → 850 out, 10 → 150 in).
+5. **Four Wine registry values** (HKCU):
    - `Software\Wine\DllOverrides` → `ddraw` = `native,builtin` (use GOG's wrapper),
    - `Software\Wine\Direct3D` → `VideoMemorySize` = `512`,
    - `Software\Wine\Mac Driver` → `UseConfinementCursorClipping` = `n`,
@@ -136,6 +147,15 @@ menu dialogs. Default `13`. Values below about 13 make macOS treat the window
 as click-through again; higher values darken the picture slightly. The file
 is re-read every few seconds, so changes apply while the game is running.
 
+Further lines (optional, one per line):
+
+- `mouse=100` – in-mission mouse speed in percent (10–1000).
+- `wheel=150` – how long (ms) one wheel notch holds the zoom key; `0` turns
+  wheel zoom off, a negative value reverses the direction.
+
+Camera zoom limits: `OVERVIEW_MAX_HEIGHT` / `OVERVIEW_MIN_HEIGHT` in
+`RTS_CFG.h` (game folder).
+
 Better 3D graphics: set `anisotropic=enabled` in `dxcfg.ini` (GOG wrapper,
 game folder). Avoid the wrapper's anti-aliasing – it draws lines across the
 in-engine cinematics (bridge scenes). Details: [CONFIGURATION.md](docs/CONFIGURATION.md#optional-better-3d-graphics).
@@ -149,8 +169,8 @@ in-engine cinematics (bridge scenes). Details: [CONFIGURATION.md](docs/CONFIGURA
 - Only the GOG “1.2 RDNA fix” build is supported (exact byte patches).
 - Tested with a 64-bit Wine prefix set to Windows XP 64-bit. 32-bit prefixes
   and other Windows versions should work the same way but are untested.
-- *Display Mode* only offers 32-bit 4:3/5:4 resolutions (16-bit and
-  widescreen modes are hidden from the menu).
+- *Display Mode* only offers 32-bit resolutions in 4:3, 5:4, 16:9 or 16:10
+  shape (16-bit and other shapes are hidden from the menu).
 - **Internet multiplayer can't work.** The *Internet* button connects to the
   World Opponent Network (WON), whose servers were shut down in 2004, so it
   hangs at “Trying to connect to a WON server” on every platform. GOG only
