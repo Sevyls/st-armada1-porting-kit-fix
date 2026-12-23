@@ -59,6 +59,22 @@ wrapper (in our case this aborted). Armada does not need it.
 | `Software\Wine\Mac Driver` | `UsePreciseScrolling` | `N` |
 | `Software\Wine\DllOverrides` | `*vcruntime140`, `*msvcp140`, … | `native,builtin` (Visual C++ runtime, from winetricks) |
 
+### Developer's test machine (December 2026, not applied by the tool)
+
+Version 5 was tested with two additions that the tool does **not** make:
+
+- `Software\Wine\Direct3D` → `renderer` = `vulkan` (wined3d on MoltenVK).
+- `wined3d.dll` and `d3d9.dll` built from Wine 11.23 source (32-bit),
+  placed in the game folder with `DllOverrides` `d3d9`, `wined3d` =
+  `native,builtin` (plus the `libvkd3d*` DLLs from CrossOver 26.3 that an
+  earlier experiment left there). With Sikarugir's own wined3d the game
+  stalled for seconds now and then in large battles; with the 11.23 build
+  it didn't.
+
+The version 5 fixes live in `Armada.exe` and armfix and shouldn't need
+these, but the portrait fix was only tested with them, and the stock engine
+with version 5 was not play-tested in full.
+
 Not needed (left over from experiments on the test machine, harmless):
 `d3d11`, `dxgi`, `d3d10core` = `native,builtin` (only relevant when DXVK DLLs
 are placed in the game folder).
@@ -73,13 +89,14 @@ Builtin*). Quit the game before editing; Wine rewrites `user.reg` on exit.
 
 | File | State |
 |---|---|
-| `Armada.exe` | **(fix)** patched (display modes, Display Mode menu filter, dialog flags), original in `Armada.exe.orig` |
+| `Armada.exe` | **(fix)** patched (display modes, Display Mode menu filter, no 8-bit fallback, dialog flags), original in `Armada.exe.orig` |
 | `ddraw.dll` | **(fix)** GOG DirectX 1-7 wrapper, patched (control offset 21000 → 6000), original in `ddraw.dll.orig` |
 | `STRLKUP.DLL` | **(fix)** armfix proxy DLL from this repository |
 | `strlkup0.dll` | the game's original `STRLKUP.DLL`, renamed |
-| `armfix.txt` | **(fix)** opacity of the menu dialogs for armfix, `13` (range 0–255), re-read every ~5 s |
+| `armfix.txt` | **(fix)** opacity of the menu dialogs for armfix, `13` (range 0–255); optional `mouse=<percent>` and `wheel=<ms>` lines; re-read every ~5 s |
+| `RTS_CFG.h` | **(fix)** `OVERVIEW_MAX_HEIGHT` 700 → 850, `OVERVIEW_MIN_HEIGHT` 10 → 150 (camera zoom limits), original in `RTS_CFG.h.orig` |
 | `dxcfg.ini` | GOG wrapper settings – **unchanged defaults** (see below) |
-| `ARMADA.PRF` | the game's own settings (resolution etc.), written by the game |
+| `ARMADA.PRF` | the game's own settings (resolution etc.), written by the game; **(fix)** an 8-bit display mode (GOG default `640 480 8`) is set to `1920 1080 32`, original in `ARMADA.PRF.orig` |
 
 ### GOG DirectX wrapper settings (`dxcfg.ini`, defaults)
 
