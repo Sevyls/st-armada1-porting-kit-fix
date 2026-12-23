@@ -1,12 +1,40 @@
 # Changelog
 
-All changes so far were made on 2026-11-22. To update an existing
+Versions 1–4 were made on 2026-11-22, version 5 in December 2026. To update an existing
 installation, download the latest version and run `tools/patch_armada.py`
 again – it updates files patched by an older version (see
 [INSTALL.md](INSTALL.md#updating-to-a-newer-version-of-the-fix)).
 
 The version names below are only used here; the patch tool identifies
 installed versions by checksum.
+
+## Version 5 – colours, widescreen modes, in-mission mouse, unit portrait
+
+- Fixed: the game ran in **8-bit colour** – a band of garbled colours at the
+  cursor's height, banding, wrong colours. It skipped GOG's wrapper as a 3D
+  driver and fell back to an 8-bit mode. (`Armada.exe` patch;
+  [INVESTIGATION.md §6](docs/INVESTIGATION.md#6-8-bit-colour-banding-and-a-garbled-band-at-the-cursor))
+  The patch tool also changes an 8-bit display mode in `ARMADA.PRF` (GOG's
+  default `640 480 8`) to 1920×1080×32.
+- **Display Mode** now also lists **16:9 and 16:10** resolutions. On a
+  widescreen-only display (e.g. Apple Studio Display) the 4:3/5:4-only list
+  was empty, and pressing OK then saved 640×480×8.
+  ([§5](docs/INVESTIGATION.md#5-display-mode-list-runs-off-the-screen))
+- Fixed: the **unit portrait** (wireframe of the selected ship or station)
+  showed only a dot on a dark blue box. (armfix;
+  [§9](docs/INVESTIGATION.md#9-unit-portrait-shows-only-a-dot))
+- **In-mission mouse**: smoother scrolling and pointer movement, no lost
+  movement, adjustable speed (`mouse=` in `armfix.txt`). (armfix;
+  [§7](docs/INVESTIGATION.md#7-in-mission-mouse))
+- **Mouse wheel zooms** the camera (the game itself has no wheel input;
+  `wheel=` in `armfix.txt`). Camera zoom limits widened (out) and raised
+  (in), so the camera can no longer dip under the playfield.
+  (armfix + `RTS_CFG.h`; [§8](docs/INVESTIGATION.md#8-mouse-wheel-zoom-and-camera-limits))
+- Fixed: the macOS pointer sometimes reappeared over the game after a short
+  stall and stayed. armfix now hides it again.
+  ([§7](docs/INVESTIGATION.md#7-in-mission-mouse))
+- The game's own cursor thread stays on (an unreleased test build turned it
+  off); the tool updates such files.
 
 ## Version 4 – Display Mode list, patch tool checks
 
